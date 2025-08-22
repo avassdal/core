@@ -1,183 +1,123 @@
-"""The Netio switch component."""
+"""Support for Netio power strip switches."""
 
 from __future__ import annotations
 
-from collections import namedtuple
-from datetime import timedelta
 import logging
 from typing import Any
 
-from pynetio import Netio
-import voluptuous as vol
+from homeassistant.components.switch import SwitchEntity
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from homeassistant import util
-from homeassistant.components.http import HomeAssistantView
-from homeassistant.components.switch import (
-    PLATFORM_SCHEMA as SWITCH_PLATFORM_SCHEMA,
-    SwitchEntity,
-)
-from homeassistant.const import (
-    CONF_HOST,
-    CONF_PASSWORD,
-    CONF_PORT,
-    CONF_USERNAME,
-    EVENT_HOMEASSISTANT_STOP,
-    STATE_ON,
-)
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
+from .coordinator import NetioDataUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-ATTR_START_DATE = "start_date"
-ATTR_TOTAL_CONSUMPTION_KWH = "total_energy_kwh"
 
-CONF_OUTLETS = "outlets"
-
-DEFAULT_PORT = 1234
-DEFAULT_USERNAME = "admin"
-Device = namedtuple("Device", ["netio", "entities"])  # noqa: PYI024
-DEVICES: dict[str, Device] = {}
-
-MIN_TIME_BETWEEN_SCANS = timedelta(seconds=10)
-
-REQ_CONF = [CONF_HOST, CONF_OUTLETS]
-
-URL_API_NETIO_EP = "/api/netio/{host}"
-
-PLATFORM_SCHEMA = SWITCH_PLATFORM_SCHEMA.extend(
-    {
-        vol.Required(CONF_HOST): cv.string,
-        vol.Required(CONF_PORT, default=DEFAULT_PORT): cv.port,
-        vol.Required(CONF_USERNAME, default=DEFAULT_USERNAME): cv.string,
-        vol.Required(CONF_PASSWORD): cv.string,
-        vol.Optional(CONF_OUTLETS): {cv.string: cv.string},
-    }
-)
-
-
-def setup_platform(
+async def async_setup_entry(
     hass: HomeAssistant,
-    config: ConfigType,
-    add_entities: AddEntitiesCallback,
-    discovery_info: DiscoveryInfoType | None = None,
+    entry: ConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the Netio platform."""
+    """Set up Netio switch entities from a config entry."""
+    coordinator: NetioDataUpdateCoordinator = hass.data["netio"][entry.entry_id]
 
-    host = config[CONF_HOST]
-    username = config[CONF_USERNAME]
-    password = config[CONF_PASSWORD]
-    port = config[CONF_PORT]
+    # Get number of outputs from the device data or use default
+    num_outlets = 4  # Default for most Netio devices
+    if coordinator.data and "outputs" in coordinator.data:
+        outputs = coordinator.data["outputs"]
+        if isinstance(outputs, list) and len(outputs) > 0:
+            num_outlets = len(outputs)
+        # If outputs is empty list, still use default of 4
 
-    if not DEVICES:
-        hass.http.register_view(NetioApiView)
-
-    dev = Netio(host, port, username, password)
-
-    DEVICES[host] = Device(dev, [])
-
-    # Throttle the update for all Netio switches of one Netio
-    dev.update = util.Throttle(MIN_TIME_BETWEEN_SCANS)(dev.update)
-
-    for key in config[CONF_OUTLETS]:
-        switch = NetioSwitch(DEVICES[host].netio, key, config[CONF_OUTLETS][key])
-        DEVICES[host].entities.append(switch)
-
-    add_entities(DEVICES[host].entities)
-
-    hass.bus.listen_once(EVENT_HOMEASSISTANT_STOP, dispose)
-
-
-def dispose(event):
-    """Close connections to Netio Devices."""
-    for value in DEVICES.values():
-        value.netio.stop()
-
-
-class NetioApiView(HomeAssistantView):
-    """WSGI handler class."""
-
-    url = URL_API_NETIO_EP
-    name = "api:netio"
-
-    @callback
-    def get(self, request, host):
-        """Request handler."""
-        data = request.query
-        states, consumptions, cumulated_consumptions, start_dates = [], [], [], []
-
-        for i in range(1, 5):
-            out = f"output{i}"
-            states.append(data.get(f"{out}_state") == STATE_ON)
-            consumptions.append(float(data.get(f"{out}_consumption", 0)))
-            cumulated_consumptions.append(
-                float(data.get(f"{out}_cumulatedConsumption", 0)) / 1000
-            )
-            start_dates.append(data.get(f"{out}_consumptionStart", ""))
-
-        _LOGGER.debug(
-            "%s: %s, %s, %s since %s",
-            host,
-            states,
-            consumptions,
-            cumulated_consumptions,
-            start_dates,
+    # Create switch entities for each outlet
+    entities = [
+        NetioSwitchEntity(
+            coordinator=coordinator,
+            outlet=outlet,
         )
+        for outlet in range(1, num_outlets + 1)
+    ]
 
-        ndev = DEVICES[host].netio
-        ndev.consumptions = consumptions
-        ndev.cumulated_consumptions = cumulated_consumptions
-        ndev.states = states
-        ndev.start_dates = start_dates
-
-        for dev in DEVICES[host].entities:
-            dev.async_write_ha_state()
-
-        return self.json(True)
+    async_add_entities(entities)
 
 
-class NetioSwitch(SwitchEntity):
-    """Provide a Netio linked switch."""
+class NetioSwitchEntity(CoordinatorEntity[NetioDataUpdateCoordinator], SwitchEntity):
+    """Representation of a Netio switch."""
 
-    def __init__(self, netio, outlet, name):
-        """Initialize the Netio switch."""
-        self._name = name
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        coordinator: NetioDataUpdateCoordinator,
+        outlet: int,
+    ) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator)
         self.outlet = outlet
-        self.netio = netio
+        self._attr_unique_id = f"{coordinator.host}_{outlet}_switch"
+        self._attr_name = f"Outlet {outlet}"
+
+        # Link to device
+        self._attr_device_info = coordinator.device_info  # type: ignore[assignment]
 
     @property
-    def name(self):
-        """Return the device's name."""
-        return self._name
+    def is_on(self) -> bool | None:
+        """Return true if switch is on."""
+        if not self.coordinator.data or "outputs" not in self.coordinator.data:
+            return None
+
+        outputs = self.coordinator.data["outputs"]
+
+        # Handle different data structures that might be returned by the API
+        try:
+            if isinstance(outputs, list) and len(outputs) >= self.outlet:
+                outlet_data = outputs[self.outlet - 1]  # 0-based indexing
+            elif isinstance(outputs, dict):
+                outlet_data = outputs.get(str(self.outlet)) or outputs.get(
+                    f"output{self.outlet}"
+                )
+            else:
+                return None
+
+            if isinstance(outlet_data, dict):
+                # Look for state/status indicators in the outlet data
+                # Check for State first (case sensitive, from PyNetio OUTPUT objects)
+                if "State" in outlet_data:
+                    return bool(outlet_data["State"])
+                if "state" in outlet_data:
+                    return bool(outlet_data["state"])
+                if "Output" in outlet_data:
+                    return bool(outlet_data["Output"])
+            elif isinstance(outlet_data, bool):
+                return outlet_data
+
+        except (IndexError, KeyError, TypeError) as err:
+            _LOGGER.debug(
+                "Error getting state for outlet %s: %s",
+                self.outlet,
+                err,
+            )
+
+        return None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Turn the switch on."""
+        await self.coordinator.async_set_output(self.outlet, True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Turn the switch off."""
+        await self.coordinator.async_set_output(self.outlet, False)
 
     @property
     def available(self) -> bool:
-        """Return true if entity is available."""
-        return not hasattr(self, "telnet")
-
-    def turn_on(self, **kwargs: Any) -> None:
-        """Turn switch on."""
-        self._set(True)
-
-    def turn_off(self, **kwargs: Any) -> None:
-        """Turn switch off."""
-        self._set(False)
-
-    def _set(self, value):
-        val = list("uuuu")
-        val[int(self.outlet) - 1] = "1" if value else "0"
-        val = "".join(val)
-        self.netio.get(f"port list {val}")
-        self.netio.states[int(self.outlet) - 1] = value
-        self.schedule_update_ha_state()
-
-    @property
-    def is_on(self):
-        """Return the switch's status."""
-        return self.netio.states[int(self.outlet) - 1]
-
-    def update(self) -> None:
-        """Update the state."""
-        self.netio.update()
+        """Return if entity is available."""
+        return (
+            self.coordinator.netio_device is not None
+            and self.coordinator.last_update_success
+            and self.coordinator.data is not None
+            and "outputs" in self.coordinator.data
+            and len(self.coordinator.data["outputs"]) >= self.outlet
+        )
