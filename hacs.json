@@ -1,0 +1,9 @@
+{
+  "name": "Netio Power Strip Integration",
+  "content_in_root": false,
+  "filename": "netio.zip",
+  "hide_default_branch": true,
+  "homeassistant": "2024.1.0",
+  "render_readme": true,
+  "zip_release": true
+}
