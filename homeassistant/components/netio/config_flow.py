@@ -13,6 +13,7 @@ from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNA
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
+from .discovery import NetioDiscovery
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,22 +41,9 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
         port = data.get(CONF_PORT, 80)
         url = f"{protocol}://{data[CONF_HOST]}:{port}/netio.json"
 
-        # Get credentials
-        username = data.get(CONF_USERNAME, "")
-        password = data.get(CONF_PASSWORD, "")
-
-        # PyNetio library requires authentication - use read-only if no credentials provided
-        # For write operations, proper auth_rw credentials must be configured
-        if username or password:
-            auth_tuple = (username, password)
-        else:
-            # Use empty credentials for read-only access (some devices allow this)
-            auth_tuple = ("", "")
-
         # Test connection in executor to avoid blocking calls
-        # Use auth_rw parameter for read-write authentication
         netio_device = await hass.async_add_executor_job(
-            lambda: Netio(url, auth_rw=auth_tuple, timeout=10)
+            Netio, url, data.get(CONF_USERNAME, ""), data.get(CONF_PASSWORD, "")
         )
 
         # Try to get outputs to verify connection
@@ -76,13 +64,107 @@ class NetioConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
+    def __init__(self) -> None:
+        """Initialize config flow."""
+        self.discovered_devices: list[dict[str, Any]] = []
+        self.discovered_device: dict[str, Any] = {}
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Handle the initial step."""
+        return self.async_show_menu(
+            step_id="user",
+            menu_options={
+                "discovery_scan": "Scan Network",
+                "manual": "Manual Configuration",
+            },
+            description_placeholders={
+                "name": "Netio Power Strip",
+            },
+        )
+
+    async def async_step_discovery_scan(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Handle manual discovery scan step."""
+        if user_input is None:
+            # Start discovery
+            discovery = NetioDiscovery(self.hass)
+            self.discovered_devices = await discovery.discover_devices()
+
+            if not self.discovered_devices:
+                return self.async_show_form(
+                    step_id="discovery",
+                    errors={"base": "no_devices_found"},
+                    description_placeholders={
+                        "scan_info": "No Netio devices found on the network. Make sure devices are powered on and connected to the same network."
+                    },
+                )
+
+            # Create device selection options
+            device_options = {}
+            for device in self.discovered_devices:
+                display_name = f"{device['display_name']} ({device['ip']})"
+                if device.get("model"):
+                    display_name += f" - {device['model']}"
+                device_options[device["ip"]] = display_name
+
+            data_schema = vol.Schema(
+                {
+                    vol.Required("selected_device"): vol.In(device_options),
+                }
+            )
+
+            return self.async_show_form(
+                step_id="discovery",
+                data_schema=data_schema,
+                description_placeholders={
+                    "scan_info": f"Found {len(self.discovered_devices)} device(s). Select one to add:"
+                },
+            )
+
+        # Device selected
+        selected_ip = user_input["selected_device"]
+        selected_device = next(
+            (d for d in self.discovered_devices if d["ip"] == selected_ip), None
+        )
+
+        if not selected_device:
+            return self.async_abort(reason="device_not_found")
+
+        # Create config entry with discovered device info
+        device_config = {
+            CONF_HOST: selected_device["ip"],
+            CONF_USERNAME: "",  # Discovery doesn't provide auth info
+            CONF_PASSWORD: "",
+            CONF_PORT: 80,
+            "use_https": False,
+        }
+
+        try:
+            await validate_input(self.hass, device_config)
+        except Exception:
+            _LOGGER.exception("Failed to validate discovered device")
+            return self.async_show_form(
+                step_id="discovery",
+                errors={"base": "cannot_connect"},
+            )
+
+        await self.async_set_unique_id(selected_device["ip"])
+        self._abort_if_unique_id_configured()
+
+        return self.async_create_entry(
+            title=selected_device["display_name"], data=device_config
+        )
+
+    async def async_step_manual(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Handle manual configuration step."""
         if user_input is None:
             return self.async_show_form(
-                step_id="user", data_schema=STEP_USER_DATA_SCHEMA
+                step_id="manual", data_schema=STEP_USER_DATA_SCHEMA
             )
 
         errors = {}
@@ -98,7 +180,54 @@ class NetioConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_create_entry(title=info["title"], data=user_input)
 
         return self.async_show_form(
-            step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
+            step_id="manual", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
+        )
+
+    async def async_step_discovery(
+        self, discovery_info: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle discovery from background scan."""
+        # Check if already configured
+        await self.async_set_unique_id(discovery_info["ip"])
+        self._abort_if_unique_id_configured()
+
+        # Set up the discovered device info for confirmation
+        self.discovered_device = discovery_info
+
+        # Show confirmation form
+        return self.async_show_form(
+            step_id="discovery_confirm",
+            description_placeholders={
+                "name": discovery_info["display_name"],
+                "ip": discovery_info["ip"],
+                "model": discovery_info.get("model", "Unknown"),
+            },
+        )
+
+    async def async_step_discovery_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Handle discovery confirmation."""
+        if user_input is None:
+            return self.async_abort(reason="user_rejected")
+
+        device_config = {
+            CONF_HOST: self.discovered_device["ip"],
+            CONF_USERNAME: "",
+            CONF_PASSWORD: "",
+            CONF_PORT: 80,
+            "use_https": False,
+        }
+
+        try:
+            await validate_input(self.hass, device_config)
+        except Exception:
+            _LOGGER.exception("Failed to connect to discovered device")
+            return self.async_abort(reason="cannot_connect")
+
+        return self.async_create_entry(
+            title=self.discovered_device["display_name"],
+            data=device_config,
         )
 
     async def async_step_reconfigure(
