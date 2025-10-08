@@ -1,0 +1,59 @@
+{
+  "config": {
+    "flow_title": "Netio Power Strip",
+    "step": {
+      "user": {
+        "title": "Setup Netio Power Strip",
+        "description": "Choose how to add your Netio device:",
+        "menu_options": {
+          "discovery_scan": "Scan Network",
+          "manual": "Manual Configuration"
+        }
+      },
+      "discovery_scan": {
+        "title": "Network Discovery",
+        "description": "Scanning for Netio devices on your network...",
+        "data": {
+          "selected_device": "Select Device"
+        }
+      },
+      "manual": {
+        "title": "Manual Configuration",
+        "description": "Enter the details of your Netio device:",
+        "data": {
+          "host": "IP Address",
+          "username": "Username",
+          "password": "Password",
+          "port": "Port",
+          "use_https": "Use HTTPS"
+        }
+      },
+      "discovery_confirm": {
+        "title": "Add Discovered Device",
+        "description": "Found device: {name}\nIP: {ip}\nModel: {model}\n\nAdd this device to Home Assistant?"
+      },
+      "reconfigure": {
+        "title": "Reconfigure Netio Device",
+        "description": "Update the configuration for {name}",
+        "data": {
+          "host": "IP Address",
+          "username": "Username",
+          "password": "Password",
+          "port": "Port",
+          "use_https": "Use HTTPS"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the Netio device. Please check the IP address and network connection.",
+      "no_devices_found": "No Netio devices found on the network. Make sure devices are powered on and connected."
+    },
+    "abort": {
+      "already_configured": "This Netio device is already configured",
+      "device_not_found": "Selected device was not found",
+      "cannot_connect": "Cannot connect to the device",
+      "user_rejected": "Setup was cancelled",
+      "reconfigure_successful": "[%key:common::config_flow::abort::reconfigure_successful%]"
+    }
+  }
+}

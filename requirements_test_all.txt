@@ -1803,6 +1803,9 @@ pynecil==4.1.1
 # homeassistant.components.netgear
 pynetgear==0.10.10
 
+# homeassistant.components.netio
+pynetio==0.1.7
+
 # homeassistant.components.nina
 pynina==0.3.6
 
